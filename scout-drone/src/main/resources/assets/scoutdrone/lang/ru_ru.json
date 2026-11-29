@@ -1,5 +1,9 @@
 {
-  "key.scoutdrone.toggle": "Запустить или вернуть дрон",
-  "category.scoutdrone": "Дрон-разведчик",
-  "item.scoutdrone.remote": "Пульт дрона"
+  "item.scoutdrone.drone": "Дрон",
+  "item.scoutdrone.remote": "Пульт дрона",
+  "item.scoutdrone.camera": "Камера дрона",
+  "entity.scoutdrone.drone": "Дрон",
+  "key.scoutdrone.launch": "Запустить или посадить дрон",
+  "key.scoutdrone.camera": "Камера дрона",
+  "category.scoutdrone": "Дрон"
 }

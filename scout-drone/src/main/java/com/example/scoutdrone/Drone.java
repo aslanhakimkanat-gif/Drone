@@ -1,5 +1,6 @@
 package com.example.scoutdrone;
 
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.input.Input;
@@ -7,124 +8,148 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.option.Perspective;
-import net.minecraft.entity.decoration.ArmorStandEntity;
-import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
-import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
-/** Камера-дрон. Персонаж в это время стоит на месте. Настройки ниже. */
-public class Drone {
-    private static final double SPEED = 0.45;      // блоков за тик
-    private static final double BOOST = 2.0;       // ускорение (клавиша бега)
-    private static final double MAX_RANGE = 64;    // дальность связи в блоках
-    private static final int BATTERY_TICKS = 1200; // 60 секунд
-    private static final double HALF_SIZE = 0.2;   // дрон не пролетает сквозь стены
+import java.util.Comparator;
 
-    /** Невидимый объект только на клиенте, в мир не добавляется. null = дрон выключен. */
-    private ArmorStandEntity camera;
+/** Пульт на стороне клиента: подключение к дрону, полёт и камера. */
+public class Drone {
+    private static final double SPEED = 0.35;   // блоков за тик
+    private static final double BOOST = 2.0;    // ускорение (клавиша бега)
+    private static final int TAKEOFF_TICKS = 12;
+
+    /** Дрон, которым управляем. null = пульт не подключён. */
+    private DroneEntity target;
     private ClientPlayerEntity owner;
     private Input savedInput;
+    private float lastHealth;
+    private int takeoff;
+
+    private boolean cameraOn;
     private Perspective savedPerspective;
     private float savedYaw;
     private float savedPitch;
-    private float lastHealth;
-    private double eyeOffset;
-    private Vec3d position;
-    private int battery;
 
-    public void toggle(MinecraftClient client) {
-        if (camera == null) {
-            start(client);
-        } else {
-            stop(client, "Дрон вернулся");
+    /** Клавиша R. */
+    public void toggleControl(MinecraftClient client) {
+        if (target != null) {
+            stop(client, "Дрон идёт на посадку");
+            return;
         }
-    }
-
-    private void start(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
-        if (player == null || client.world == null || player.isSleeping() || player.hasVehicle()) {
+        if (player == null || client.world == null) {
             return;
         }
-        if (!player.isOnGround()) {
-            player.sendMessage(Text.literal("Встаньте на землю, чтобы запустить дрон"), true);
+        if (!player.isHolding(DroneMod.REMOTE)) {
+            message(client, "Возьмите пульт в руку");
+            return;
+        }
+        double range = DroneMod.MAX_RANGE;
+        DroneEntity nearest = client.world
+                .getEntitiesByClass(DroneEntity.class, player.getBoundingBox().expand(range),
+                        drone -> player.distanceTo(drone) <= range)
+                .stream()
+                .min(Comparator.comparingDouble(player::distanceTo))
+                .orElse(null);
+        if (nearest == null) {
+            message(client, "Рядом нет дрона");
             return;
         }
 
+        target = nearest;
         owner = player;
         savedInput = player.input;
-        savedPerspective = client.options.getPerspective();
-        savedYaw = player.getYaw();
-        savedPitch = player.getPitch();
         lastHealth = player.getHealth();
-        battery = BATTERY_TICKS;
-        position = player.getEyePos();
-
-        camera = new ArmorStandEntity(client.world, position.x, position.y, position.z);
-        camera.setInvisible(true);
-        camera.setNoGravity(true);
-        eyeOffset = camera.getEyeY() - camera.getY();
-        placeCamera();
-        placeCamera(); // дважды: чтобы прошлая и текущая позиции совпали
-        followMouse();
-
-        player.input = new Input(); // пустое управление: персонаж не двигается
-        player.setVelocity(Vec3d.ZERO);
+        takeoff = TAKEOFF_TICKS;
+        player.input = new Input(); // персонаж стоит, пока вы управляете дроном
         player.setSprinting(false);
-        client.options.setPerspective(Perspective.FIRST_PERSON);
-        client.setCameraEntity(camera);
-        player.playSound(SoundEvents.ENTITY_BEE_LOOP, 0.6f, 1.6f);
+        message(client, "Дрон запущен");
     }
 
-    public void stop(MinecraftClient client, String message) {
-        if (camera == null) {
+    /** Клавиша G. */
+    public void toggleCamera(MinecraftClient client) {
+        if (cameraOn) {
+            cameraOff(client);
+        } else if (target == null) {
+            message(client, "Сначала запустите дрон (R)");
+        } else if (!target.hasCamera()) {
+            message(client, "В дроне нет камеры. Положите её в инвентарь дрона");
+        } else {
+            cameraOn = true;
+            savedPerspective = client.options.getPerspective();
+            savedYaw = owner.getYaw();
+            savedPitch = owner.getPitch();
+            client.options.setPerspective(Perspective.FIRST_PERSON);
+            client.setCameraEntity(target);
+            followMouse();
+        }
+    }
+
+    private void cameraOff(MinecraftClient client) {
+        if (!cameraOn) {
             return;
         }
-        camera = null;
-        owner.input = savedInput;
+        cameraOn = false;
         owner.setYaw(savedYaw);
         owner.setPitch(savedPitch);
         client.options.setPerspective(savedPerspective);
         if (client.player != null) {
             client.setCameraEntity(client.player);
-            if (message != null) {
-                client.player.sendMessage(Text.literal(message), true);
-            }
         }
+    }
+
+    public void stop(MinecraftClient client, String text) {
+        if (target == null) {
+            return;
+        }
+        cameraOff(client);
+        owner.input = savedInput;
+        target = null;
         owner = null;
+        if (text != null) {
+            message(client, text);
+        }
     }
 
     public void tick(MinecraftClient client) {
-        if (camera == null) {
+        if (target == null) {
             return;
         }
-        if (client.player != owner || client.world == null || camera.getWorld() != client.world
-                || !owner.isAlive()) {
-            stop(client, null);
+        if (client.player != owner || client.world == null || target.getWorld() != client.world
+                || target.isRemoved() || !owner.isAlive()) {
+            stop(client, "Связь с дроном потеряна");
             return;
         }
         if (owner.getHealth() < lastHealth) {
-            stop(client, "Вас атакуют! Дрон отключён");
+            stop(client, "Вас атакуют! Пульт отключён");
             return;
         }
         lastHealth = owner.getHealth();
-        if (--battery <= 0) {
-            stop(client, "Батарея дрона разрядилась");
+        if (!owner.isHolding(DroneMod.REMOTE)) {
+            stop(client, "Пульт убран, дрон садится");
             return;
+        }
+        if (owner.distanceTo(target) > DroneMod.MAX_RANGE + 4) {
+            stop(client, "Дрон слишком далеко");
+            return;
+        }
+        if (cameraOn && !target.hasCamera()) {
+            cameraOff(client);
         }
 
         GameOptions options = client.options;
-        // Во время полёта нельзя бить и использовать предметы.
+        // Пока управляем дроном, персонаж ничего не бьёт и не использует.
         block(options.attackKey);
-        // ПКМ с пультом в руке возвращает дрон.
-        if (block(options.useKey) && owner.isHolding(DroneMod.REMOTE)) {
-            stop(client, "Дрон вернулся");
-            return;
-        }
+        block(options.useKey);
 
         int forward = axis(options.forwardKey, options.backKey);
         int side = axis(options.leftKey, options.rightKey);
         int up = axis(options.jumpKey, options.sneakKey);
+        if (takeoff > 0) {
+            takeoff--;
+            up = 1;
+        }
 
         double yaw = Math.toRadians(owner.getYaw());
         Vec3d move = new Vec3d(
@@ -135,54 +160,32 @@ public class Drone {
             double speed = SPEED * (options.sprintKey.isPressed() ? BOOST : 1);
             move = move.normalize().multiply(speed);
         }
-
-        // По каждой оси отдельно, чтобы дрон скользил вдоль стен.
-        tryMove(client, move.x, 0, 0);
-        tryMove(client, 0, move.y, 0);
-        tryMove(client, 0, 0, move.z);
-        placeCamera();
-    }
-
-    private void tryMove(MinecraftClient client, double dx, double dy, double dz) {
-        Vec3d next = position.add(dx, dy, dz);
-        Box box = new Box(next.x - HALF_SIZE, next.y - HALF_SIZE, next.z - HALF_SIZE,
-                next.x + HALF_SIZE, next.y + HALF_SIZE, next.z + HALF_SIZE);
-        Vec3d home = owner.getEyePos();
-        boolean inRange = next.distanceTo(home) <= MAX_RANGE
-                || next.distanceTo(home) < position.distanceTo(home);
-        if (inRange && client.world.isSpaceEmpty(box)) {
-            position = next;
+        // Не улетаем за пределы связи.
+        Vec3d next = target.getPos().add(move);
+        if (next.distanceTo(owner.getPos()) > DroneMod.MAX_RANGE
+                && next.distanceTo(owner.getPos()) > target.getPos().distanceTo(owner.getPos())) {
+            move = Vec3d.ZERO;
         }
+
+        ClientPlayNetworking.send(new DroneInputPayload(target.getId(),
+                (float) move.x, (float) move.y, (float) move.z, owner.getYaw()));
     }
 
-    /** Запоминаем прошлую позицию, чтобы картинка двигалась плавно. */
-    private void placeCamera() {
-        double oldX = camera.getX();
-        double oldY = camera.getY();
-        double oldZ = camera.getZ();
-        camera.setPosition(position.x, position.y - eyeOffset, position.z);
-        camera.prevX = camera.lastRenderX = oldX;
-        camera.prevY = camera.lastRenderY = oldY;
-        camera.prevZ = camera.lastRenderZ = oldZ;
-    }
-
-    /** Мышь поворачивает персонажа, а мы переносим этот поворот на камеру. */
+    /** При включённой камере мышь поворачивает вид дрона. */
     public void followMouse() {
-        if (camera == null) {
+        if (!cameraOn) {
             return;
         }
         float yaw = owner.getYaw();
         float pitch = owner.getPitch();
-        camera.setYaw(yaw);
-        camera.setPitch(pitch);
-        camera.prevYaw = yaw;
-        camera.prevPitch = pitch;
-        camera.headYaw = yaw;
-        camera.prevHeadYaw = yaw;
+        target.setYaw(yaw);
+        target.setPitch(pitch);
+        target.prevYaw = yaw;
+        target.prevPitch = pitch;
     }
 
     public void drawHud(DrawContext context) {
-        if (camera == null) {
+        if (target == null) {
             return;
         }
         MinecraftClient client = MinecraftClient.getInstance();
@@ -190,38 +193,40 @@ public class Drone {
         int height = context.getScaledWindowHeight();
         int color = 0xFF40E0FF;
 
-        // Уголки видоискателя
-        for (int cx : new int[] {10, width - 30}) {
-            for (int cy : new int[] {10, height - 60}) {
-                int vx = cx < width / 2 ? cx : cx + 18;
-                int hy = cy < height / 2 ? cy : cy + 18;
-                context.fill(cx, hy, cx + 20, hy + 2, color);
-                context.fill(vx, cy, vx + 2, cy + 20, color);
+        if (cameraOn) {
+            // Уголки видоискателя
+            for (int cx : new int[] {10, width - 30}) {
+                for (int cy : new int[] {10, height - 60}) {
+                    int vx = cx < width / 2 ? cx : cx + 18;
+                    int hy = cy < height / 2 ? cy : cy + 18;
+                    context.fill(cx, hy, cx + 20, hy + 2, color);
+                    context.fill(vx, cy, vx + 2, cy + 20, color);
+                }
             }
         }
 
-        int seconds = (battery + 19) / 20;
-        int distance = (int) position.distanceTo(owner.getEyePos());
+        int distance = (int) owner.distanceTo(target);
+        String camera = !target.hasCamera() ? "камеры нет" : cameraOn ? "G: выключить камеру" : "G: камера";
         context.drawTextWithShadow(client.textRenderer,
-                Text.literal("ДРОН  батарея: " + seconds + " с"), 18, 18,
-                seconds <= 10 ? 0xFFFF5050 : color);
+                Text.literal("ДРОН  дальность: " + distance + " / " + (int) DroneMod.MAX_RANGE), 18, 18, color);
         context.drawTextWithShadow(client.textRenderer,
-                Text.literal("Дальность: " + distance + " / " + (int) MAX_RANGE), 18, 30, color);
-        context.drawTextWithShadow(client.textRenderer,
-                Text.literal("Пробел вверх, Shift вниз, G или пульт: назад"), 18, 42, 0xFFCCCCCC);
+                Text.literal("R: посадить, " + camera), 18, 30, 0xFFCCCCCC);
+    }
+
+    private static void message(MinecraftClient client, String text) {
+        if (client.player != null) {
+            client.player.sendMessage(Text.literal(text), true);
+        }
     }
 
     private static int axis(KeyBinding positive, KeyBinding negative) {
         return (positive.isPressed() ? 1 : 0) - (negative.isPressed() ? 1 : 0);
     }
 
-    /** Отменяет действие клавиши. Возвращает true, если её только что нажали. */
-    private static boolean block(KeyBinding key) {
-        boolean pressed = false;
+    private static void block(KeyBinding key) {
         while (key.wasPressed()) {
-            pressed = true;
+            // забираем нажатие
         }
         key.setPressed(false);
-        return pressed;
     }
 }

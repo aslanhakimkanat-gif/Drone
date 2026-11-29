@@ -1,5 +1,9 @@
 {
-  "key.scoutdrone.toggle": "Launch or recall drone",
-  "category.scoutdrone": "Scout Drone",
-  "item.scoutdrone.remote": "Drone Remote"
+  "item.scoutdrone.drone": "Drone",
+  "item.scoutdrone.remote": "Drone Remote",
+  "item.scoutdrone.camera": "Drone Camera",
+  "entity.scoutdrone.drone": "Drone",
+  "key.scoutdrone.launch": "Launch or land drone",
+  "key.scoutdrone.camera": "Drone camera",
+  "category.scoutdrone": "Drone"
 }
